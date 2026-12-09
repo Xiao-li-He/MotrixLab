@@ -209,12 +209,36 @@ class VBotLongCourseEnvCfg(VBotStairsEnvCfg):
     commands: Commands = field(default_factory=Commands)
     control_config: ControlConfig = field(default_factory=ControlConfig)
 
+@dataclass(frozen=True)
+class Section1ScoreZone:
+    center_xy: tuple[float, float]
+    radius: float = 1.0
+
+    def contains(self, x, y):
+        """判断机身的水平投影是否在圆内或圆周上。"""
+        center_x, center_y = self.center_xy
+        return (x - center_x) ** 2 + (y - center_y) ** 2 <= self.radius ** 2
+
+
 @registry.envcfg("vbot_navigation_section001")
 #通过 @registry.envcfg("vbot_navigation_section001") 注册
 @dataclass
 class VBotSection001EnvCfg(VBotStairsEnvCfg):
     """VBot Section01单独训练配置 - 高台楼梯地形"""
     model_file: str = os.path.dirname(__file__) + "/xmls/scene_section001.xml"
+    # 圆心来自 0201_CP_section01.xml，半径来自对应 OBJ 的水平投影，单位为米。
+    score_zones: dict[str, Section1ScoreZone] = field(default_factory=lambda: {
+        "01": Section1ScoreZone((-3.0, 0.0)),
+        "02": Section1ScoreZone((0.0, 0.0)),
+        "03": Section1ScoreZone((3.0, 0.0)),
+        "04": Section1ScoreZone((-3.0, 4.399157524108887)),
+        "05": Section1ScoreZone((0.0, 4.399157524108887)),
+        "06": Section1ScoreZone((3.0, 4.399157524108887)),
+    })
+    # 从 START 出发，按顺序进入两个得分区，再前往平台验收区中心。
+    route_score_zone_ids: tuple[str, ...] = ("02", "05")
+    route_finish_xy: tuple[float, float] = (0.0, 6.579628944396973)
+
     max_episode_seconds: float = 40.0  # 拉长一倍：从20秒增加到40秒
     max_episode_steps: int = 4000  # 拉长一倍：从2000步增加到4000步
     @dataclass
