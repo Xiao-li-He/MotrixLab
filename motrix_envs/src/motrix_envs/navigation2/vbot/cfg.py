@@ -226,7 +226,7 @@ class Section1ScoreZone:
 class VBotSection001EnvCfg(VBotStairsEnvCfg):
     """VBot Section01单独训练配置 - 高台楼梯地形"""
     model_file: str = os.path.dirname(__file__) + "/xmls/scene_section001.xml"
-    # 圆心来自 0201_CP_section01.xml，半径来自对应 OBJ 的水平投影，单位为米。
+    # 圆心来自 0201_CP_section01.xml，半径来自对应 OBJ 的水平投影，单位为米。部分近似 0
     score_zones: dict[str, Section1ScoreZone] = field(default_factory=lambda: {
         "01": Section1ScoreZone((-3.0, 0.0)),
         "02": Section1ScoreZone((0.0, 0.0)),

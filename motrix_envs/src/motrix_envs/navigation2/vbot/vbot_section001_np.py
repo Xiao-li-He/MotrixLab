@@ -358,9 +358,33 @@ class VBotSection001Env(NpEnv):
         gyro = self._model.get_sensor_value(cfg.sensor.base_gyro, data)
         projected_gravity = self._compute_projected_gravity(root_quat)
         
-        # 导航目标
+        # 本步只验收进入时的目标，每个环境最多推进一个路点。
+        failed = self._compute_terminated(state, projected_gravity).terminated
+        valid = ~failed
+        if cfg.max_episode_steps:
+            valid &= state.info["steps"] + 1 < cfg.max_episode_steps
+
         pose_commands = state.info["pose_commands"]
+        route_index = state.info["route_index"]
         robot_position = root_pos[:, :2]
+        score_events = state.info["score_events"]
+        score_events.fill(False)
+        finish_index = len(cfg.route_score_zone_ids)
+        # 平台须在本步开始时已经是当前目标。
+        finishing = route_index == finish_index
+        for index, zone_id in enumerate(cfg.route_score_zone_ids):
+            zone = cfg.score_zones[zone_id]
+            score_events[:, index] = valid & (route_index == index) & zone.contains(
+                robot_position[:, 0], robot_position[:, 1]
+            )
+
+        advanced = score_events.any(axis=1)
+        route_index[advanced] += 1
+        for index, zone_id in enumerate(cfg.route_score_zone_ids):
+            switched = advanced & (route_index == index)
+            pose_commands[switched, :2] = cfg.score_zones[zone_id].center_xy
+        pose_commands[advanced & (route_index == finish_index), :2] = cfg.route_finish_xy
+
         robot_heading = self._get_heading_from_quat(root_quat)
         target_position = pose_commands[:, :2]
         target_heading = pose_commands[:, 2]
@@ -368,15 +392,16 @@ class VBotSection001Env(NpEnv):
         # 计算位置误差
         position_error = target_position - robot_position
         distance_to_target = np.linalg.norm(position_error, axis=1)
+        state.info["min_distance"][advanced] = distance_to_target[advanced]
         
         # 计算朝向误差
         heading_diff = target_heading - robot_heading
         heading_diff = np.where(heading_diff > np.pi, heading_diff - 2*np.pi, heading_diff)
         heading_diff = np.where(heading_diff < -np.pi, heading_diff + 2*np.pi, heading_diff)
         
-        # 达到判定（只看位置，与奖励计算保持一致）
+        # 平台标高为 2 米。必须实际登台，避免在平台下方提前停车。
         position_threshold = 0.3
-        reached_all = distance_to_target < position_threshold  # 楼梯任务：只要到达位置即可
+        reached_all = valid & finishing & (distance_to_target < position_threshold) & (root_pos[:, 2] >= 2.0)
         
         # 计算期望速度命令（与平地navigation一致，简单P控制器）
         desired_vel_xy = np.clip(position_error * 1.0, -1.0, 1.0)
@@ -447,13 +472,11 @@ class VBotSection001Env(NpEnv):
         # 计算奖励
         reward = self._compute_reward(data, state.info, velocity_commands)
         
-        # 计算终止条件
-        terminated_state = self._compute_terminated(state, projected_gravity)
-        terminated = terminated_state.terminated
-        
         state.obs = obs
         state.reward = reward
-        state.terminated = terminated
+        # 到达平台后保持停车指令，供回放观察。框架仍负责超时重置。
+        state.info["ever_reached"] |= reached_all
+        state.terminated = failed
         
         return state
     
@@ -492,7 +515,7 @@ class VBotSection001Env(NpEnv):
         return reward
 
     def reset(self, data: mtx.SceneData, done: np.ndarray = None) -> tuple[np.ndarray, dict]:
-        cfg: VBotSection01EnvCfg = self._cfg
+        cfg = self._cfg
         num_envs = data.shape[0]
         
         # 在高台中央小范围内随机生成位置
@@ -507,7 +530,6 @@ class VBotSection001Env(NpEnv):
         
         
         # 组合XYZ坐标
-        robot_init_pos = robot_init_xy  # [num_envs, 2]
         robot_init_xyz = np.column_stack([robot_init_xy, terrain_heights])  # [num_envs, 3]
         
         dof_pos = np.tile(self._init_dof_pos, (num_envs, 1))
@@ -516,20 +538,9 @@ class VBotSection001Env(NpEnv):
         # 设置 base 的 XYZ位置（DOF 3-5）
         dof_pos[:, 3:6] = robot_init_xyz  # [x, y, z] 随机生成的位置
         
-        target_offset = np.random.uniform(
-            low=cfg.commands.pose_command_range[:2],
-            high=cfg.commands.pose_command_range[3:5],
-            size=(num_envs, 2)
-        )
-        target_positions = robot_init_pos + target_offset
-        
-        target_headings = np.random.uniform(
-            low=cfg.commands.pose_command_range[2],
-            high=cfg.commands.pose_command_range[5],
-            size=(num_envs, 1)
-        )
-        
-        pose_commands = np.concatenate([target_positions, target_headings], axis=1)
+        # 路点使用世界坐标，每个重置的环境都从路线第一个得分区开始。
+        first_zone = cfg.score_zones[cfg.route_score_zone_ids[0]]
+        pose_commands = np.tile((*first_zone.center_xy, np.pi / 2), (num_envs, 1))
         
         # 归一化base的四元数（DOF 6-9）
         for env_idx in range(num_envs):
@@ -664,6 +675,8 @@ class VBotSection001Env(NpEnv):
         
         info = {
             "pose_commands": pose_commands,
+            "route_index": np.zeros(num_envs, dtype=np.intp),
+            "score_events": np.zeros((num_envs, len(cfg.route_score_zone_ids)), dtype=bool),
             "last_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
             "steps": np.zeros(num_envs, dtype=np.int32),
             "current_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
