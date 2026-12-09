@@ -238,12 +238,6 @@ class VBotSection001EnvCfg(VBotStairsEnvCfg):
     # 从 START 出发，按顺序进入两个得分区，再前往平台验收区中心。
     route_score_zone_ids: tuple[str, ...] = ("02", "05")
     route_finish_xy: tuple[float, float] = (0.0, 6.579628944396973)
-    # 参考 12讲 得分区的几何半径设置 
-    reach_radius: float = 0.35  # 中间路点切换范围
-    goal_radius: float = 0.35  # 终点站稳验收范围
-    stop_radius: float = 0.25  # 速度指令归零范围
-    slow_radius: float = 0.80  # 开始减小平移指令的范围
-    hold_seconds: float = 3.0  # 终点连续站稳时长，单位为秒
 
     max_episode_seconds: float = 40.0  # 拉长一倍：从20秒增加到40秒
     max_episode_steps: int = 4000  # 拉长一倍：从2000步增加到4000步
@@ -290,9 +284,9 @@ class VBotSection001EnvCfg(VBotStairsEnvCfg):
 class VBotSection01EnvCfg(VBotSection001EnvCfg):
     """VBot Section01单独训练配置 - 高台楼梯地形"""
     model_file: str = os.path.dirname(__file__) + "/xmls/scene_section01.xml"
-    # 碰撞平台在 0126_C_section01.xml. （不太理解）
+    # 碰撞平台在 0126_C_section01.xml （实际的平台中心位置、而不是 2026 所在高度）
     route_finish_xy: tuple[float, float] = (0.0, 7.8296284675598145)
-    route_finish_min_base_z: float = 1.0440951585769653 + 0.25 + 0.15
+    route_finish_min_base_z: float = 1.0440951585769653 + 0.25 + 0.15  # 0.25是平台厚度，0.15是机身底盘到base的高度，确保机身完全在平台上
 
     max_episode_seconds: float = 40.0  # 拉长一倍：从20秒增加到40秒
     max_episode_steps: int = 4000  # 拉长一倍：从2000步增加到4000步

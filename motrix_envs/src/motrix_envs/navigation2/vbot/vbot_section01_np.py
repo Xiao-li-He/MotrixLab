@@ -340,6 +340,11 @@ class VBotSection01Env(NpEnv):
         
         return np.array([qx, qy, qz, qw], dtype=np.float32)
     
+    @staticmethod
+    def _cruise_velocity(position_error: np.ndarray, distance: np.ndarray) -> np.ndarray:
+        distance = distance[:, np.newaxis]
+        return np.divide(position_error, distance, out=np.zeros_like(position_error), where=distance > 0)
+
     def update_state(self, state: NpEnvState) -> NpEnvState:
         """
         更新环境状态，计算观测、奖励和终止条件
@@ -408,10 +413,11 @@ class VBotSection01Env(NpEnv):
         reached_all = valid & on_platform & (distance_to_target <= cfg.goal_radius)
         stop = on_platform & (distance_to_target <= cfg.stop_radius)
         
-        # 计算期望速度命令（与平地navigation一致，简单P控制器）
-        desired_vel_xy = np.clip(position_error * 1.0, -1.0, 1.0)
-        slow_scale = np.minimum(distance_to_target / cfg.slow_radius, 1.0)
-        desired_vel_xy *= slow_scale[:, np.newaxis]
+        # 沿途以固定速度驶向路点，登上终点平台后才减速。
+        desired_vel_xy = self._cruise_velocity(position_error, distance_to_target)
+        desired_vel_xy[on_platform] *= np.minimum(
+            distance_to_target[on_platform] / cfg.slow_radius, 1.0
+        )[:, np.newaxis]
         desired_vel_xy[stop] = 0.0
         
         # 角速度命令：跟踪运动方向（从当前位置指向目标）
@@ -605,12 +611,7 @@ class VBotSection01Env(NpEnv):
         position_error = target_position - robot_position
         distance_to_target = np.linalg.norm(position_error, axis=1)
         
-        position_threshold = 0.3
-        reached_all = distance_to_target < position_threshold  # 楼梯任务：只看位置
-        
-        # 计算期望速度
-        desired_vel_xy = np.clip(position_error * 1.0, -1.0, 1.0)
-        desired_vel_xy = np.where(reached_all[:, np.newaxis], 0.0, desired_vel_xy)
+        desired_vel_xy = self._cruise_velocity(position_error, distance_to_target)
         
         base_lin_vel_xy = base_lin_vel[:, :2]
         self._update_heading_arrows(data, root_pos, desired_vel_xy, base_lin_vel_xy)
@@ -631,9 +632,6 @@ class VBotSection01Env(NpEnv):
         deadband_yaw = np.deg2rad(8)
         desired_yaw_rate = np.where(np.abs(heading_to_movement) < deadband_yaw, 0.0, desired_yaw_rate)
         
-        desired_yaw_rate = np.where(reached_all, 0.0, desired_yaw_rate)
-        desired_vel_xy = np.where(reached_all[:, np.newaxis], 0.0, desired_vel_xy)
-        
         if desired_yaw_rate.ndim > 1:
             desired_yaw_rate = desired_yaw_rate.flatten()
         
@@ -653,13 +651,9 @@ class VBotSection01Env(NpEnv):
         position_error_normalized = position_error / 5.0
         heading_error_normalized = heading_diff / np.pi
         distance_normalized = np.clip(distance_to_target / 5.0, 0, 1)
-        reached_flag = reached_all.astype(np.float32)
-        
-        stop_ready = np.logical_and(
-            reached_all,
-            np.abs(gyro[:, 2]) < 5e-2
-        )
-        stop_ready_flag = stop_ready.astype(np.float32)
+        # 重置时当前目标是首个计分点，终点相关标志均为零。
+        reached_flag = np.zeros(num_envs, dtype=np.float32)
+        stop_ready_flag = np.zeros_like(reached_flag)
 
         obs = np.concatenate(
             [
@@ -697,4 +691,3 @@ class VBotSection01Env(NpEnv):
         }
         
         return obs, info
-    
