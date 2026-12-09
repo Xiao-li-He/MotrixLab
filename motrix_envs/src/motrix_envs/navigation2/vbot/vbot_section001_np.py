@@ -374,8 +374,9 @@ class VBotSection001Env(NpEnv):
         finishing = route_index == finish_index
         for index, zone_id in enumerate(cfg.route_score_zone_ids):
             zone = cfg.score_zones[zone_id]
-            score_events[:, index] = valid & (route_index == index) & zone.contains(
-                robot_position[:, 0], robot_position[:, 1]
+            distance = np.linalg.norm(robot_position - zone.center_xy, axis=1)
+            score_events[:, index] = (
+                valid & (route_index == index) & (distance <= min(cfg.reach_radius, zone.radius))
             )
 
         advanced = score_events.any(axis=1)
@@ -400,12 +401,15 @@ class VBotSection001Env(NpEnv):
         heading_diff = np.where(heading_diff < -np.pi, heading_diff + 2*np.pi, heading_diff)
         
         # 平台标高为 2 米。必须实际登台，避免在平台下方提前停车。
-        position_threshold = 0.3
-        reached_all = valid & finishing & (distance_to_target < position_threshold) & (root_pos[:, 2] >= 2.0)
+        on_platform = finishing & (root_pos[:, 2] >= 2.0)
+        reached_all = valid & on_platform & (distance_to_target <= cfg.goal_radius)
+        stop = on_platform & (distance_to_target <= cfg.stop_radius)
         
         # 计算期望速度命令（与平地navigation一致，简单P控制器）
         desired_vel_xy = np.clip(position_error * 1.0, -1.0, 1.0)
-        desired_vel_xy = np.where(reached_all[:, np.newaxis], 0.0, desired_vel_xy)
+        slow_scale = np.minimum(distance_to_target / cfg.slow_radius, 1.0)
+        desired_vel_xy *= slow_scale[:, np.newaxis]
+        desired_vel_xy[stop] = 0.0
         
         # 角速度命令：跟踪运动方向（从当前位置指向目标）
         # 与vbot_np保持一致的增益和上限，确保转向足够快
@@ -416,7 +420,7 @@ class VBotSection001Env(NpEnv):
         desired_yaw_rate = np.clip(heading_to_movement * 1.0, -1.0, 1.0)  # 增益和上限与vbot_np一致
         deadband_yaw = np.deg2rad(8)
         desired_yaw_rate = np.where(np.abs(heading_to_movement) < deadband_yaw, 0.0, desired_yaw_rate)
-        desired_yaw_rate = np.where(reached_all, 0.0, desired_yaw_rate)
+        desired_yaw_rate = np.where(stop, 0.0, desired_yaw_rate)
         
         if desired_yaw_rate.ndim > 1:
             desired_yaw_rate = desired_yaw_rate.flatten()
@@ -439,10 +443,18 @@ class VBotSection001Env(NpEnv):
         distance_normalized = np.clip(distance_to_target / 5.0, 0, 1)
         reached_flag = reached_all.astype(np.float32)
         
-        stop_ready = np.logical_and(
-            reached_all,
-            np.abs(gyro[:, 2]) < 5e-2
+        # 验收期间每步检查实际速度和姿态，失稳或离开验收圈就重新计时。
+        stop_ready = (
+            reached_all
+            & (np.linalg.norm(base_lin_vel[:, :2], axis=1) <= 0.10)
+            & (np.abs(base_lin_vel[:, 2]) <= 0.10)
+            & (np.linalg.norm(gyro, axis=1) <= 0.25)
+            & (projected_gravity[:, 2] <= -0.97)
         )
+        standing_steps = state.info["standing_steps"]
+        standing_steps[stop_ready] += 1
+        standing_steps[~stop_ready] = 0
+        held_long_enough = standing_steps >= np.ceil(cfg.hold_seconds / cfg.ctrl_dt)
         stop_ready_flag = stop_ready.astype(np.float32)
         
         obs = np.concatenate(
@@ -475,7 +487,7 @@ class VBotSection001Env(NpEnv):
         state.obs = obs
         state.reward = reward
         # 到达平台后保持停车指令，供回放观察。框架仍负责超时重置。
-        state.info["ever_reached"] |= reached_all
+        state.info["ever_reached"] |= held_long_enough
         state.terminated = failed
         
         return state
@@ -682,6 +694,7 @@ class VBotSection001Env(NpEnv):
             "current_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
             "filtered_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
             "ever_reached": np.zeros(num_envs, dtype=bool),
+            "standing_steps": np.zeros(num_envs, dtype=np.int32),
             "min_distance": distance_to_target.copy(),  # 统一使用min_distance机制
             # 新增：与locomotion一致的字段
             "last_dof_vel": np.zeros((num_envs, self._num_action), dtype=np.float32),  # 上一步关节速度
