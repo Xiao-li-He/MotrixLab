@@ -238,6 +238,11 @@ class VBotSection001EnvCfg(VBotStairsEnvCfg):
     # 从 START 出发，按顺序进入两个得分区，再前往平台验收区中心。
     route_score_zone_ids: tuple[str, ...] = ("02", "05")
     route_finish_xy: tuple[float, float] = (0.0, 6.579628944396973)
+    reach_radius: float = 0.35  # 中间路点验收半径，单位为米
+    goal_radius: float = 0.35  # 终点站稳验收半径
+    stop_radius: float = 0.25  # 终点停车半径
+    slow_radius: float = 0.80  # 接近目标时的减速半径
+    hold_seconds: float = 3.0  # 终点连续站稳时长
 
     max_episode_seconds: float = 40.0  # 拉长一倍：从20秒增加到40秒
     max_episode_steps: int = 4000  # 拉长一倍：从2000步增加到4000步
