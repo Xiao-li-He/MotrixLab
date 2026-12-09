@@ -488,9 +488,11 @@ class VBotSection01Env(NpEnv):
         cfg = self._cfg
         
         # 计算总奖励
-        reward = np.array([0])
-        
-        return reward
+        """按每个并行环境的 XY 速度跟踪误差计算奖励。"""
+        _, _, root_vel = self._extract_root_state(data)
+        velocity_error = velocity_commands[:, :2] - root_vel[:, :2]
+        squared_error = np.sum(velocity_error**2, axis=1)
+        return np.exp(-squared_error / 0.25).astype(np.float32)
 
     def reset(self, data: mtx.SceneData, done: np.ndarray = None) -> tuple[np.ndarray, dict]:
         cfg: VBotSection01EnvCfg = self._cfg
