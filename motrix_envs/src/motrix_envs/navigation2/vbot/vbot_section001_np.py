@@ -448,7 +448,7 @@ class VBotSection001Env(NpEnv):
         reward = self._compute_reward(data, state.info, velocity_commands)
         
         # 计算终止条件
-        terminated_state = self._compute_terminated(state)
+        terminated_state = self._compute_terminated(state, projected_gravity)
         terminated = terminated_state.terminated
         
         state.obs = obs
@@ -457,10 +457,8 @@ class VBotSection001Env(NpEnv):
         
         return state
     
-    def _compute_terminated(self, state: NpEnvState) -> NpEnvState:
-        """
-        重写终止条件，与locomotion stairs完全一致
-        """
+    def _compute_terminated(self, state: NpEnvState, projected_gravity: np.ndarray) -> NpEnvState:
+        """机身侧翻或基座触地时终止当前回合。"""
         data = state.data
         
         # 基座接触地面终止（使用传感器）
@@ -476,7 +474,9 @@ class VBotSection001Env(NpEnv):
             print(f"[Warning] 无法读取base_contact传感器: {e}")
             base_contact = np.zeros(self._num_envs, dtype=bool)
         
-        terminated = base_contact.copy()
+        # 直立时机身坐标系中的重力 Z 分量为 -1，倾斜超过 60° 时大于 -0.5。
+        excessive_tilt = projected_gravity[:, 2] > -0.5
+        terminated = base_contact | excessive_tilt
         
         return state.replace(terminated=terminated)
     
