@@ -13,4 +13,6 @@
 # limitations under the License.
 # ==============================================================================
 
-from . import basic, locomotion, manipulation  # noqa: F401
+# from . import basic, locomotion, manipulation  # noqa: F401
+# from . import basic, locomotion, manipulation, navigation1  # noqa: F401  和 avigation2 一起会报错
+from . import basic, locomotion, manipulation, navigation2  # noqa: F401
