@@ -358,9 +358,37 @@ class VBotSection01Env(NpEnv):
         gyro = self._model.get_sensor_value(cfg.sensor.base_gyro, data)
         projected_gravity = self._compute_projected_gravity(root_quat)
         
-        # 导航目标
+        # 本步只验收进入时的目标，每个环境最多推进一个路点。
+        failed = self._compute_terminated(state, projected_gravity).terminated
+        valid = ~failed
+        if cfg.max_episode_steps:
+            valid &= state.info["steps"] + 1 < cfg.max_episode_steps
+
         pose_commands = state.info["pose_commands"]
+        route_index = state.info["route_index"]
         robot_position = root_pos[:, :2]
+        # 先用旧目标结算本步进度，切换后再保存到新目标的距离。
+        old_target_distance = np.linalg.norm(pose_commands[:, :2] - robot_position, axis=1)
+        progress = state.info["previous_distance"] - old_target_distance
+        score_events = state.info["score_events"]
+        score_events.fill(False)
+        finish_index = len(cfg.route_score_zone_ids)
+        # 平台须在本步开始时已经是当前目标。
+        finishing = route_index == finish_index
+        for index, zone_id in enumerate(cfg.route_score_zone_ids):
+            zone = cfg.score_zones[zone_id]
+            distance = np.linalg.norm(robot_position - zone.center_xy, axis=1)
+            score_events[:, index] = (
+                valid & (route_index == index) & (distance <= min(cfg.reach_radius, zone.radius))
+            )
+
+        advanced = score_events.any(axis=1)
+        route_index[advanced] += 1
+        for index, zone_id in enumerate(cfg.route_score_zone_ids):
+            switched = advanced & (route_index == index)
+            pose_commands[switched, :2] = cfg.score_zones[zone_id].center_xy
+        pose_commands[advanced & (route_index == finish_index), :2] = cfg.route_finish_xy
+
         robot_heading = self._get_heading_from_quat(root_quat)
         target_position = pose_commands[:, :2]
         target_heading = pose_commands[:, 2]
@@ -368,19 +396,23 @@ class VBotSection01Env(NpEnv):
         # 计算位置误差
         position_error = target_position - robot_position
         distance_to_target = np.linalg.norm(position_error, axis=1)
+        state.info["previous_distance"] = distance_to_target
         
         # 计算朝向误差
         heading_diff = target_heading - robot_heading
         heading_diff = np.where(heading_diff > np.pi, heading_diff - 2*np.pi, heading_diff)
         heading_diff = np.where(heading_diff < -np.pi, heading_diff + 2*np.pi, heading_diff)
         
-        # 达到判定（只看位置，与奖励计算保持一致）
-        position_threshold = 0.3
-        reached_all = distance_to_target < position_threshold  # 楼梯任务：只要到达位置即可
+        # 根据碰撞平台的高度验收。必须实际登台，避免在平台下方提前停车。
+        on_platform = finishing & (root_pos[:, 2] >= cfg.route_finish_min_base_z)
+        reached_all = valid & on_platform & (distance_to_target <= cfg.goal_radius)
+        stop = on_platform & (distance_to_target <= cfg.stop_radius)
         
         # 计算期望速度命令（与平地navigation一致，简单P控制器）
         desired_vel_xy = np.clip(position_error * 1.0, -1.0, 1.0)
-        desired_vel_xy = np.where(reached_all[:, np.newaxis], 0.0, desired_vel_xy)
+        slow_scale = np.minimum(distance_to_target / cfg.slow_radius, 1.0)
+        desired_vel_xy *= slow_scale[:, np.newaxis]
+        desired_vel_xy[stop] = 0.0
         
         # 角速度命令：跟踪运动方向（从当前位置指向目标）
         # 与vbot_np保持一致的增益和上限，确保转向足够快
@@ -391,7 +423,7 @@ class VBotSection01Env(NpEnv):
         desired_yaw_rate = np.clip(heading_to_movement * 1.0, -1.0, 1.0)  # 增益和上限与vbot_np一致
         deadband_yaw = np.deg2rad(8)
         desired_yaw_rate = np.where(np.abs(heading_to_movement) < deadband_yaw, 0.0, desired_yaw_rate)
-        desired_yaw_rate = np.where(reached_all, 0.0, desired_yaw_rate)
+        desired_yaw_rate = np.where(stop, 0.0, desired_yaw_rate)
         
         if desired_yaw_rate.ndim > 1:
             desired_yaw_rate = desired_yaw_rate.flatten()
@@ -414,10 +446,18 @@ class VBotSection01Env(NpEnv):
         distance_normalized = np.clip(distance_to_target / 5.0, 0, 1)
         reached_flag = reached_all.astype(np.float32)
         
-        stop_ready = np.logical_and(
-            reached_all,
-            np.abs(gyro[:, 2]) < 5e-2
+        # 验收期间每步检查实际速度和姿态，失稳或离开验收圈就重新计时。
+        stop_ready = (
+            reached_all
+            & (np.linalg.norm(base_lin_vel[:, :2], axis=1) <= 0.10)
+            & (np.abs(base_lin_vel[:, 2]) <= 0.10)
+            & (np.linalg.norm(gyro, axis=1) <= 0.25)
+            & (projected_gravity[:, 2] <= -0.97)
         )
+        standing_steps = state.info["standing_steps"]
+        standing_steps[stop_ready] += 1
+        standing_steps[~stop_ready] = 0
+        held_long_enough = standing_steps >= np.ceil(cfg.hold_seconds / cfg.ctrl_dt)
         stop_ready_flag = stop_ready.astype(np.float32)
         
         obs = np.concatenate(
@@ -444,58 +484,46 @@ class VBotSection01Env(NpEnv):
         base_lin_vel_xy = base_lin_vel[:, :2]
         self._update_heading_arrows(data, root_pos, desired_vel_xy, base_lin_vel_xy)
         
-        # 计算奖励
-        reward = self._compute_reward(data, state.info, velocity_commands)
-        
-        # 计算终止条件
-        terminated_state = self._compute_terminated(state)
-        terminated = terminated_state.terminated
+        already_succeeded = state.info["ever_reached"]
+        success_event = held_long_enough & ~already_succeeded
+        # 本步事件和奖励明细保留到 step() 返回，包括自动重置前的摔倒惩罚。
+        state.info["success_event"] = success_event
+        reward = self._compute_reward(
+            state.info, np.where(valid & ~already_succeeded, progress, 0.0),
+            advanced, success_event, failed,
+        )
         
         state.obs = obs
         state.reward = reward
-        state.terminated = terminated
+        # 到达平台后保持停车指令，供回放观察。框架仍负责超时重置。
+        state.info["ever_reached"] |= held_long_enough
+        state.terminated = failed
         
         return state
     
-    def _compute_terminated(self, state: NpEnvState) -> NpEnvState:
-        """
-        重写终止条件，与locomotion stairs完全一致
-        """
-        data = state.data
-        
-        # 基座接触地面终止（使用传感器）
-        # try:
-        #     base_contact_value = self._model.get_sensor_value("base_contact", data)
-        #     if base_contact_value.ndim == 0:
-        #         base_contact = np.array([base_contact_value > 0.01], dtype=bool)
-        #     elif base_contact_value.shape[0] != self._num_envs:
-        #         base_contact = np.full(self._num_envs, base_contact_value.flatten()[0] > 0.01, dtype=bool)
-        #     else:
-        #         base_contact = (base_contact_value > 0.01).flatten()[:self._num_envs]
-        # except Exception as e:
-        #     print(f"[Warning] 无法读取base_contact传感器: {e}")
-        #     base_contact = np.zeros(self._num_envs, dtype=bool)
-        
-        # terminated = base_contact.copy()
-        terminated = np.zeros(self._num_envs, dtype=bool)
-        
-        return state.replace(terminated=terminated)
-    
-    def _compute_reward(self, data: mtx.SceneData, info: dict, velocity_commands: np.ndarray) -> np.ndarray:
-        """
-        导航任务奖励计算
-        """
-        cfg = self._cfg
-        
-        # 计算总奖励
-        """按每个并行环境的 XY 速度跟踪误差计算奖励。"""
-        _, _, root_vel = self._extract_root_state(data)
-        velocity_error = velocity_commands[:, :2] - root_vel[:, :2]
-        squared_error = np.sum(velocity_error**2, axis=1)
-        return np.exp(-squared_error / 0.25).astype(np.float32)
+    def _compute_terminated(self, state: NpEnvState, projected_gravity: np.ndarray) -> NpEnvState:
+        """机身侧翻或基座触地时终止当前回合。"""
+        # A contact normal is nonzero when the base touches the first section.
+        normals = self._model.get_sensor_value("base_contact_1", state.data)
+        base_contact = np.any(np.abs(normals.reshape(self._num_envs, -1)) > 0.01, axis=1)
+        # A body tilt greater than 60 degrees also counts as a fall.
+        excessive_tilt = projected_gravity[:, 2] > -0.5
+        return state.replace(terminated=base_contact | excessive_tilt)
+
+    def _compute_reward(self, info, progress, scored, success, failed) -> np.ndarray:
+        """汇总每个环境的本步奖励，并保留各项明细。"""
+        # 初始权重：每接近 1 米奖励 1 分，每个得分点 2 分，成功 10 分，摔倒扣 5 分。
+        terms = {
+            "progress": progress.astype(np.float32),
+            "score": scored * np.float32(2.0),
+            "success": success * np.float32(10.0),
+            "fall": failed * np.float32(-5.0),
+        }
+        info["reward_terms"] = terms
+        return terms["progress"] + terms["score"] + terms["success"] + terms["fall"]
 
     def reset(self, data: mtx.SceneData, done: np.ndarray = None) -> tuple[np.ndarray, dict]:
-        cfg: VBotSection01EnvCfg = self._cfg
+        cfg = self._cfg
         num_envs = data.shape[0]
         
         # 在高台中央小范围内随机生成位置
@@ -510,7 +538,6 @@ class VBotSection01Env(NpEnv):
         
         
         # 组合XYZ坐标
-        robot_init_pos = robot_init_xy  # [num_envs, 2]
         robot_init_xyz = np.column_stack([robot_init_xy, terrain_heights])  # [num_envs, 3]
         
         dof_pos = np.tile(self._init_dof_pos, (num_envs, 1))
@@ -519,20 +546,9 @@ class VBotSection01Env(NpEnv):
         # 设置 base 的 XYZ位置（DOF 3-5）
         dof_pos[:, 3:6] = robot_init_xyz  # [x, y, z] 随机生成的位置
         
-        target_offset = np.random.uniform(
-            low=cfg.commands.pose_command_range[:2],
-            high=cfg.commands.pose_command_range[3:5],
-            size=(num_envs, 2)
-        )
-        target_positions = robot_init_pos + target_offset
-        
-        target_headings = np.random.uniform(
-            low=cfg.commands.pose_command_range[2],
-            high=cfg.commands.pose_command_range[5],
-            size=(num_envs, 1)
-        )
-        
-        pose_commands = np.concatenate([target_positions, target_headings], axis=1)
+        # 路点使用世界坐标，每个重置的环境都从路线第一个得分区开始。
+        first_zone = cfg.score_zones[cfg.route_score_zone_ids[0]]
+        pose_commands = np.tile((*first_zone.center_xy, np.pi / 2), (num_envs, 1))
         
         # 归一化base的四元数（DOF 6-9）
         for env_idx in range(num_envs):
@@ -662,17 +678,19 @@ class VBotSection01Env(NpEnv):
             ],
             axis=-1,
         )
-        print(f"obs.shape:{obs.shape}")
         assert obs.shape == (num_envs, 54)  # 54 + 1 = 55维
         
         info = {
             "pose_commands": pose_commands,
+            "route_index": np.zeros(num_envs, dtype=np.intp),
+            "score_events": np.zeros((num_envs, len(cfg.route_score_zone_ids)), dtype=bool),
             "last_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
             "steps": np.zeros(num_envs, dtype=np.int32),
             "current_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
             "filtered_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
             "ever_reached": np.zeros(num_envs, dtype=bool),
-            "min_distance": distance_to_target.copy(),  # 统一使用min_distance机制
+            "standing_steps": np.zeros(num_envs, dtype=np.int32),
+            "previous_distance": distance_to_target.copy(),
             # 新增：与locomotion一致的字段
             "last_dof_vel": np.zeros((num_envs, self._num_action), dtype=np.float32),  # 上一步关节速度
             "contacts": np.zeros((num_envs, self.num_foot_check), dtype=np.bool_),  # 足部接触状态

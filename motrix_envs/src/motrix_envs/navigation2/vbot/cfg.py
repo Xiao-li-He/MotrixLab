@@ -287,9 +287,13 @@ class VBotSection001EnvCfg(VBotStairsEnvCfg):
 @registry.envcfg("vbot_navigation_section01")
 #通过 @registry.envcfg("vbot_navigation_section01") 注册
 @dataclass
-class VBotSection01EnvCfg(VBotStairsEnvCfg):
+class VBotSection01EnvCfg(VBotSection001EnvCfg):
     """VBot Section01单独训练配置 - 高台楼梯地形"""
     model_file: str = os.path.dirname(__file__) + "/xmls/scene_section01.xml"
+    # 碰撞平台在 0126_C_section01.xml. （不太理解）
+    route_finish_xy: tuple[float, float] = (0.0, 7.8296284675598145)
+    route_finish_min_base_z: float = 1.0440951585769653 + 0.25 + 0.15
+
     max_episode_seconds: float = 40.0  # 拉长一倍：从20秒增加到40秒
     max_episode_steps: int = 4000  # 拉长一倍：从2000步增加到4000步
     @dataclass
