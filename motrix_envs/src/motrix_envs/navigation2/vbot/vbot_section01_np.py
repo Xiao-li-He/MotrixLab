@@ -343,10 +343,10 @@ class VBotSection01Env(NpEnv):
         
         return np.array([qx, qy, qz, qw], dtype=np.float32)
     
-    @staticmethod
-    def _cruise_velocity(position_error: np.ndarray, distance: np.ndarray) -> np.ndarray:
+    def _cruise_velocity(self, position_error: np.ndarray, distance: np.ndarray) -> np.ndarray:
         distance = distance[:, np.newaxis]
-        return np.divide(position_error, distance, out=np.zeros_like(position_error), where=distance > 0)
+        direction = np.divide(position_error, distance, out=np.zeros_like(position_error), where=distance > 0)
+        return self._cfg.cruise_speed * direction
 
     def update_state(self, state: NpEnvState) -> NpEnvState:
         """
@@ -447,7 +447,7 @@ class VBotSection01Env(NpEnv):
         heading_to_movement = np.where(heading_to_movement > np.pi, heading_to_movement - 2*np.pi, heading_to_movement)
         heading_to_movement = np.where(heading_to_movement < -np.pi, heading_to_movement + 2*np.pi, heading_to_movement)
         desired_yaw_rate = np.clip(heading_to_movement * 1.0, -1.0, 1.0)  # 增益和上限与vbot_np一致
-        deadband_yaw = np.deg2rad(8)
+        deadband_yaw = np.deg2rad(3)
         desired_yaw_rate = np.where(np.abs(heading_to_movement) < deadband_yaw, 0.0, desired_yaw_rate)
         desired_yaw_rate = np.where(stop, 0.0, desired_yaw_rate)
         
@@ -643,7 +643,7 @@ class VBotSection01Env(NpEnv):
         desired_yaw_rate = np.clip(heading_to_movement * 1.0, -1.0, 1.0)
         
         # 添加死区，与update_state保持一致
-        deadband_yaw = np.deg2rad(8)
+        deadband_yaw = np.deg2rad(3)
         desired_yaw_rate = np.where(np.abs(heading_to_movement) < deadband_yaw, 0.0, desired_yaw_rate)
         
         if desired_yaw_rate.ndim > 1:

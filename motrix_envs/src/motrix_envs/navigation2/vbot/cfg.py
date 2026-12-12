@@ -291,6 +291,7 @@ class VBotSection01EnvCfg(VBotSection001EnvCfg):
     # 碰撞平台在 0126_C_section01.xml （实际的平台中心位置、而不是 2026 所在高度）
     route_finish_xy: tuple[float, float] = (0.0, 7.8296284675598145)
     route_finish_min_base_z: float = 1.0440951585769653 + 0.25 + 0.15  # 0.25是平台厚度，0.15是机身底盘到base的高度，确保机身完全在平台上
+    cruise_speed: float = 1.0  # 期望巡航速度，单位 m/s
 
     max_episode_seconds: float = 40.0  # 拉长一倍：从20秒增加到40秒
     max_episode_steps: int = 4000  # 拉长一倍：从2000步增加到4000步
