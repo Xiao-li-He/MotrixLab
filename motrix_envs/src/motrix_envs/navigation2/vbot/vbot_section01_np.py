@@ -217,7 +217,10 @@ class VBotSection01Env(NpEnv):
         
         state.info["current_actions"] = state.info["filtered_actions"]
 
-        state.data.actuator_ctrls = self._compute_torques(state.info["filtered_actions"], state.data)
+        torques = self._compute_torques(state.info["filtered_actions"], state.data)
+        # 摔倒等待期间停止驱动。
+        torques[state.info["fallen_steps"] > 0] = 0.0
+        state.data.actuator_ctrls = torques
         
         return state
     
@@ -365,7 +368,12 @@ class VBotSection01Env(NpEnv):
         
         # 本步只验收进入时的目标，每个环境最多推进一个路点。
         failed = self._compute_terminated(state, projected_gravity).terminated
-        valid = ~failed
+        fallen_steps = state.info["fallen_steps"]
+        new_fall = failed & (fallen_steps == 0)
+        fallen = failed | (fallen_steps > 0)
+        fallen_steps[fallen] += 1
+        hold_steps = int(np.ceil(cfg.hold_seconds / cfg.ctrl_dt))
+        valid = ~fallen
         if cfg.max_episode_steps:
             valid &= state.info["steps"] + 1 < cfg.max_episode_steps
 
@@ -378,14 +386,29 @@ class VBotSection01Env(NpEnv):
         score_events = state.info["score_events"]
         score_events.fill(False)
         finish_index = len(cfg.route_score_zone_ids)
-        # 平台须在本步开始时已经是当前目标。
         finishing = route_index == finish_index
+        on_platform = finishing & (root_pos[:, 2] >= cfg.route_finish_min_base_z)
+        reached_all = ~fallen & on_platform & (old_target_distance <= cfg.goal_radius)
+        # 保留策略的站稳观测。停车后的轻微晃动不影响重置计时。
+        stop_ready = (
+            reached_all
+            & (np.linalg.norm(base_lin_vel[:, :2], axis=1) <= 0.10)
+            & (np.abs(base_lin_vel[:, 2]) <= 0.10)
+            & (np.linalg.norm(gyro, axis=1) <= 0.25)
+            & (projected_gravity[:, 2] <= -0.97)
+        )
+        standing_steps = state.info["standing_steps"]
+        at_stop = reached_all & (old_target_distance <= cfg.stop_radius)
+        waiting_at_finish = ~fallen & ((standing_steps > 0) | at_stop | stop_ready)
+        standing_steps[waiting_at_finish] += 1
+        standing_steps[~waiting_at_finish] = 0
+        held_long_enough = standing_steps > hold_steps
+
         for index, zone_id in enumerate(cfg.route_score_zone_ids):
             zone = cfg.score_zones[zone_id]
             distance = np.linalg.norm(robot_position - zone.center_xy, axis=1)
-            score_events[:, index] = (
-                valid & (route_index == index) & (distance <= min(cfg.reach_radius, zone.radius))
-            )
+            in_zone = valid & (distance <= zone.radius)
+            score_events[:, index] = in_zone & (route_index == index)
 
         advanced = score_events.any(axis=1)
         route_index[advanced] += 1
@@ -408,10 +431,7 @@ class VBotSection01Env(NpEnv):
         heading_diff = np.where(heading_diff > np.pi, heading_diff - 2*np.pi, heading_diff)
         heading_diff = np.where(heading_diff < -np.pi, heading_diff + 2*np.pi, heading_diff)
         
-        # 根据碰撞平台的高度验收。必须实际登台，避免在平台下方提前停车。
-        on_platform = finishing & (root_pos[:, 2] >= cfg.route_finish_min_base_z)
-        reached_all = valid & on_platform & (distance_to_target <= cfg.goal_radius)
-        stop = on_platform & (distance_to_target <= cfg.stop_radius)
+        stop = fallen | waiting_at_finish
         
         # 沿途以固定速度驶向路点，登上终点平台后才减速。
         desired_vel_xy = self._cruise_velocity(position_error, distance_to_target)
@@ -452,18 +472,6 @@ class VBotSection01Env(NpEnv):
         distance_normalized = np.clip(distance_to_target / 5.0, 0, 1)
         reached_flag = reached_all.astype(np.float32)
         
-        # 验收期间每步检查实际速度和姿态，失稳或离开验收圈就重新计时。
-        stop_ready = (
-            reached_all
-            & (np.linalg.norm(base_lin_vel[:, :2], axis=1) <= 0.10)
-            & (np.abs(base_lin_vel[:, 2]) <= 0.10)
-            & (np.linalg.norm(gyro, axis=1) <= 0.25)
-            & (projected_gravity[:, 2] <= -0.97)
-        )
-        standing_steps = state.info["standing_steps"]
-        standing_steps[stop_ready] += 1
-        standing_steps[~stop_ready] = 0
-        held_long_enough = standing_steps >= np.ceil(cfg.hold_seconds / cfg.ctrl_dt)
         stop_ready_flag = stop_ready.astype(np.float32)
         
         obs = np.concatenate(
@@ -495,17 +503,23 @@ class VBotSection01Env(NpEnv):
         # 本步事件和奖励明细保留到 step() 返回，包括自动重置前的摔倒惩罚。
         state.info["success_event"] = success_event
         reward = self._compute_reward(
-            state.info, np.where(valid & ~already_succeeded, progress, 0.0),
-            advanced, success_event, failed,
+            state.info, np.where(valid, progress, 0.0),
+            advanced, success_event, new_fall,
         )
         
         state.obs = obs
         state.reward = reward
-        # 到达平台后保持停车指令，供回放观察。框架仍负责超时重置。
         state.info["ever_reached"] |= held_long_enough
-        state.terminated = failed
+        # 首次检测到摔倒后，再等待完整的 hold_steps 个控制步。
+        state.terminated = held_long_enough | (fallen_steps > hold_steps)
         
         return state
+
+    def _update_truncate(self):
+        super()._update_truncate()
+        # 已开始等待的环境由等待计时结束回合，避免超时提前重置。
+        info = self._state.info
+        self._state.truncated &= (info["fallen_steps"] == 0) & (info["standing_steps"] == 0)
     
     def _compute_terminated(self, state: NpEnvState, projected_gravity: np.ndarray) -> NpEnvState:
         """机身侧翻或基座触地时终止当前回合。"""
@@ -684,6 +698,7 @@ class VBotSection01Env(NpEnv):
             "filtered_actions": np.zeros((num_envs, self._num_action), dtype=np.float32),
             "ever_reached": np.zeros(num_envs, dtype=bool),
             "standing_steps": np.zeros(num_envs, dtype=np.int32),
+            "fallen_steps": np.zeros(num_envs, dtype=np.int32),
             "previous_distance": distance_to_target.copy(),
             # 新增：与locomotion一致的字段
             "last_dof_vel": np.zeros((num_envs, self._num_action), dtype=np.float32),  # 上一步关节速度
