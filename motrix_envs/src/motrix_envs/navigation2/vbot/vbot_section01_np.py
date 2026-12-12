@@ -349,13 +349,10 @@ class VBotSection01Env(NpEnv):
         
         return np.array([qx, qy, qz, qw], dtype=np.float32)
     
-    def _walk_velocity(
-        self, position_error: np.ndarray, distance: np.ndarray, speed_limit: float | np.ndarray
-    ) -> np.ndarray:
-        # 按距离给速度，整体限幅，保持指令方向。
-        cfg = self._cfg
-        scale = speed_limit / np.maximum(distance, speed_limit / cfg.walk_speed_gain)
-        return position_error * scale[:, np.newaxis]
+    @staticmethod
+    def _cruise_velocity(position_error: np.ndarray, distance: np.ndarray) -> np.ndarray:
+        distance = distance[:, np.newaxis]
+        return np.divide(position_error, distance, out=np.zeros_like(position_error), where=distance > 0)
 
     def update_state(self, state: NpEnvState) -> NpEnvState:
         """
@@ -401,23 +398,28 @@ class VBotSection01Env(NpEnv):
         on_platform = finishing & (root_pos[:, 2] >= cfg.route_finish_min_base_z)
         reached_all = ~fallen & on_platform & (old_target_distance <= cfg.goal_radius)
         at_stop = reached_all & (old_target_distance <= cfg.stop_radius)
-        # 进圈即发零速指令，实际站稳后才计时；出圈恢复纠偏。
+        # 站稳标志用于策略观测，训练用它确认终点成功。
         stop_ready = (
-            at_stop
+            reached_all
             & (np.linalg.norm(base_lin_vel[:, :2], axis=1) <= 0.10)
             & (np.abs(base_lin_vel[:, 2]) <= 0.10)
             & (np.linalg.norm(gyro, axis=1) <= 0.25)
             & (projected_gravity[:, 2] <= -0.97)
         )
         standing_steps = state.info["standing_steps"]
-        standing_steps[stop_ready] += 1
-        standing_steps[~stop_ready] = 0
+        if self._hold_steps:
+            # 回放进圈后持续给零速指令，保持满 3 秒再重置。
+            holding_at_finish = ~fallen & (at_stop | (standing_steps > 0))
+        else:
+            holding_at_finish = at_stop & stop_ready
+        standing_steps[holding_at_finish] += 1
+        standing_steps[~holding_at_finish] = 0
         held_long_enough = standing_steps > self._hold_steps
 
         for index, zone_id in enumerate(cfg.route_score_zone_ids):
             zone = cfg.score_zones[zone_id]
             distance = np.linalg.norm(robot_position - zone.center_xy, axis=1)
-            in_zone = valid & (distance <= zone.radius)
+            in_zone = valid & (distance <= min(cfg.reach_radius, zone.radius))
             score_events[:, index] = in_zone & (route_index == index)
 
         advanced = score_events.any(axis=1)
@@ -441,11 +443,13 @@ class VBotSection01Env(NpEnv):
         heading_diff = np.where(heading_diff > np.pi, heading_diff - 2*np.pi, heading_diff)
         heading_diff = np.where(heading_diff < -np.pi, heading_diff + 2*np.pi, heading_diff)
         
-        stop = fallen | at_stop
+        stop = fallen | at_stop | holding_at_finish
         
-        near_finish = (route_index == finish_index) & (distance_to_target <= cfg.slow_radius)
-        speed_limit = np.where(near_finish, cfg.max_finish_speed, cfg.max_walk_speed)
-        desired_vel_xy = self._walk_velocity(position_error, distance_to_target, speed_limit)
+        # 恢复旧策略的巡航指令，登上终点平台后按距离减速。
+        desired_vel_xy = self._cruise_velocity(position_error, distance_to_target)
+        desired_vel_xy[on_platform] *= np.minimum(
+            distance_to_target[on_platform] / cfg.slow_radius, 1.0
+        )[:, np.newaxis]
         desired_vel_xy[stop] = 0.0
         
         # 角速度命令：跟踪运动方向（从当前位置指向目标）
@@ -455,6 +459,7 @@ class VBotSection01Env(NpEnv):
         heading_to_movement = np.where(heading_to_movement > np.pi, heading_to_movement - 2*np.pi, heading_to_movement)
         heading_to_movement = np.where(heading_to_movement < -np.pi, heading_to_movement + 2*np.pi, heading_to_movement)
         desired_yaw_rate = np.clip(heading_to_movement * 1.0, -1.0, 1.0)  # 增益和上限与vbot_np一致
+        desired_yaw_rate[np.abs(heading_to_movement) < np.deg2rad(8)] = 0.0
         desired_yaw_rate = np.where(stop, 0.0, desired_yaw_rate)
         
         if desired_yaw_rate.ndim > 1:
@@ -644,7 +649,7 @@ class VBotSection01Env(NpEnv):
         position_error = target_position - robot_position
         distance_to_target = np.linalg.norm(position_error, axis=1)
         
-        desired_vel_xy = self._walk_velocity(position_error, distance_to_target, cfg.max_walk_speed)
+        desired_vel_xy = self._cruise_velocity(position_error, distance_to_target)
         
         base_lin_vel_xy = base_lin_vel[:, :2]
         self._update_heading_arrows(data, root_pos, desired_vel_xy, base_lin_vel_xy)
@@ -660,6 +665,7 @@ class VBotSection01Env(NpEnv):
         heading_to_movement = np.where(heading_to_movement > np.pi, heading_to_movement - 2*np.pi, heading_to_movement)
         heading_to_movement = np.where(heading_to_movement < -np.pi, heading_to_movement + 2*np.pi, heading_to_movement)
         desired_yaw_rate = np.clip(heading_to_movement * 1.0, -1.0, 1.0)
+        desired_yaw_rate[np.abs(heading_to_movement) < np.deg2rad(8)] = 0.0
         
         
         if desired_yaw_rate.ndim > 1:

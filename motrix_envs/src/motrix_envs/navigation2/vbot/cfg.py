@@ -291,9 +291,7 @@ class VBotSection01EnvCfg(VBotSection001EnvCfg):
     # 碰撞平台在 0126_C_section01.xml （实际的平台中心位置、而不是 2026 所在高度）
     route_finish_xy: tuple[float, float] = (0.0, 7.8296284675598145)
     route_finish_min_base_z: float = 1.0440951585769653 + 0.25 + 0.15  # 0.25是平台厚度，0.15是机身底盘到base的高度，确保机身完全在平台上
-    max_walk_speed: float = 1.0  # 水平速度指令的模长上限，单位 m/s
-    max_finish_speed: float = 0.4  # 终点减速范围内的水平速度上限，单位 m/s
-    walk_speed_gain: float = 0.8  # 距离越近，速度指令越小
+    reach_radius: float = 0.35  # 中途路点切换半径，单位 m
     heading_reward_scale: float = 0.2  # 朝向误差的每秒奖励权重
 
     max_episode_seconds: float = 40.0  # 拉长一倍：从20秒增加到40秒
