@@ -1,0 +1,9 @@
+<mujoco model="kick_ball">
+  <worldbody>
+    <body name="kick_ball">
+      <freejoint name="kick_ball_freejoint"/>
+      <geom name="kick_ball_geom" type="sphere" size="0.025" mass="0.025"
+            friction="0.7 0.005 0.0001" rgba="1 0.45 0.1 1"/>
+    </body>
+  </worldbody>
+</mujoco>

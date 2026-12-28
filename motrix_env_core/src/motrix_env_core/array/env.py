@@ -3,6 +3,7 @@
 
 import abc
 import dataclasses
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -346,7 +347,13 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return None
 
     @perf_root("step")
-    def step(self, actions: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
+    def step(
+        self,
+        actions: torch.Tensor,
+        *,
+        capture_final_obs: bool = True,
+        before_reset: Callable[[ArrayEnvState], None] | None = None,
+    ) -> ArrayEnvState:
         """Advance one control step.
 
         Timing: ``apply_action`` -> ``physics_step`` -> ``compute_transition``
@@ -415,6 +422,8 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
                 with self.perf.scope("final_obs"):
                     self._final_obs = self._capture_final_obs(trunc_ids)
         with self.perf.scope("reset"):
+            if before_reset is not None:
+                before_reset(state)
             self._reset_done_envs()
         with self.perf.scope("observation"):
             self._pre_compute_observation()

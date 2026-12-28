@@ -1,14 +1,15 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+import time
 from dataclasses import dataclass
 
 import gymnasium as gym
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.observations import ObservationSpec
-from motrix_env_core.renderer import RenderConfig, create_renderer
+from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
 from motrix_rl.utils import env_infos
 
 
@@ -57,6 +58,7 @@ class FastSacEnvWrap:
         self._low_t = torch.as_tensor(action_space.low, dtype=torch.float32)
         self._high_t = torch.as_tensor(action_space.high, dtype=torch.float32)
         self._renderer = create_renderer(env, render)
+        self._success_hold_seconds = env.cfg.play_success_hold_seconds if self._renderer is not None else 0.0
 
     @property
     def env(self) -> ArrayEnv:
@@ -99,7 +101,10 @@ class FastSacEnvWrap:
 
     def step(self, actions: torch.Tensor) -> FastSacStepResult:
         env_actions = torch.clamp(actions.detach().cpu(), self._low_t, self._high_t)
-        state = self._env.step(env_actions)
+        if self._success_hold_seconds > 0.0:
+            state = self._env.step(env_actions, before_reset=self._hold_success_frame)
+        else:
+            state = self._env.step(env_actions)
         return FastSacStepResult(
             obs=state.obs.policy.to(self.device),
             critic_obs=state.obs.value_or_policy.to(self.device),
@@ -117,6 +122,21 @@ class FastSacEnvWrap:
         """The environment's time-limit in control steps, or ``None``."""
         resolver = getattr(self._env, "_max_episode_steps", None)
         return resolver() if resolver is not None else None
+
+    def _hold_success_frame(self, state: ArrayEnvState) -> None:
+        success = state.metrics.get("success")
+        if not isinstance(success, torch.Tensor) or not success.any():
+            return
+        if isinstance(self._renderer, VideoRecorder):
+            for _ in range(round(self._success_hold_seconds / self._env.cfg.ctrl_dt)):
+                if self.render() is False:
+                    break
+            return
+        deadline = time.monotonic() + self._success_hold_seconds
+        while time.monotonic() < deadline:
+            if self.render() is False:
+                break
+            time.sleep(0.01)
 
     def render(self, *args, **kwargs) -> bool | None:
         if self._renderer is None:

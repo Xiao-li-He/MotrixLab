@@ -23,6 +23,7 @@ class EnvCfg:
     max_episode_seconds: float = None
     ctrl_dt: float = 0.01
     render_spacing: float = 1.0
+    play_success_hold_seconds: float = 0.0
 
     @property
     def max_episode_steps(self) -> int | None:

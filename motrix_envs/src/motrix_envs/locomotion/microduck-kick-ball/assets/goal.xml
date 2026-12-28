@@ -1,0 +1,13 @@
+<mujoco model="kick_goal">
+  <default>
+    <geom type="capsule" size="0.00857" contype="0" conaffinity="0" rgba="0.06 0.48 0.82 1"/>
+  </default>
+  <worldbody>
+    <body name="kick_goal">
+      <!-- Inner opening is 1.0 m wide and 0.4 m high. -->
+      <geom name="kick_goal_left" fromto="0 -0.50857 0.00857 0 -0.50857 0.40857"/>
+      <geom name="kick_goal_right" fromto="0 0.50857 0.00857 0 0.50857 0.40857"/>
+      <geom name="kick_goal_crossbar" fromto="0 -0.50857 0.40857 0 0.50857 0.40857"/>
+    </body>
+  </worldbody>
+</mujoco>
