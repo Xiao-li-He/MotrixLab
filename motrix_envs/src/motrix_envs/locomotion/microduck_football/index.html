@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Microduck 足球任务｜强化学习案例分析</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page: #fafbfc;
+      --surface: #fff;
+      --ink: #202a35;
+      --muted: #4b5867;
+      --blue: #244a72;
+      --line: #d6dee7;
+      --wash: #eef3f8;
+      --cone: #c7d8e9;
+      --ball: #9a501e;
+    }
+    @media screen and (prefers-color-scheme: dark) {
+      :root {
+        --page: #141a22;
+        --surface: #1a222c;
+        --ink: #e3eaf1;
+        --muted: #b0bece;
+        --blue: #a5c8ee;
+        --line: #354557;
+        --wash: #212d3b;
+        --cone: #354e69;
+        --ball: #f2a96f;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.75 "Microsoft YaHei", "PingFang SC", sans-serif; }
+    main { max-width: 920px; margin: auto; padding: clamp(22px, 6vw, 72px); }
+    header { border-top: 4px solid var(--blue); padding-top: 24px; }
+    h1, h2, h3 { line-height: 1.35; }
+    h1 { font-size: clamp(32px, 6vw, 55px); margin: .25em 0; }
+    h2 { font-size: clamp(23px, 4vw, 32px); margin: 0 0 1rem; }
+    h3 { font-size: 1.1rem; margin-bottom: .4rem; }
+    p, ul, ol { margin: .55em 0 1em; }
+    .label, .lead, figcaption, footer { color: var(--muted); }
+    .lead { font-size: 1.12rem; max-width: 650px; }
+    a { color: var(--blue); text-underline-offset: .2em; }
+    nav { display: flex; flex-wrap: wrap; gap: .5rem 1.3rem; margin: 1.5rem 0; }
+    section, footer { border-top: 1px solid var(--line); padding-top: 1.6rem; margin-top: 2rem; }
+    footer { font-size: .88rem; }
+    figure { margin: 1.5rem 0; }
+    figcaption { font-size: .88rem; margin-top: .6rem; }
+    /* World X spans 2.5 m across the plot, world Y spans 2 m up it. */
+    .pitch { position: relative; width: min(100%, 550px); aspect-ratio: 5 / 4; margin-inline: auto; overflow: hidden; background: var(--wash); outline: 1px solid var(--line); }
+    .pitch span { position: absolute; font-size: .8rem; line-height: 1.3; }
+    .centerline { left: 50%; top: 7%; bottom: 10%; border-left: 2px solid var(--blue); }
+    .centerline::after { content: ""; position: absolute; left: -6px; top: 0; border-inline: 5px solid transparent; border-bottom: 9px solid var(--blue); }
+    .shot-cone { left: 30%; right: 30%; top: 15%; bottom: 60%; background: var(--cone); clip-path: polygon(0 0, 100% 0, 50% 100%); }
+    .goal-line { left: 30%; right: 30%; top: 15%; border-top: 2px dashed var(--blue); }
+    .goal-label { bottom: 87%; right: 32%; font-weight: 700; }
+    .shot-zone { left: 30%; right: 30%; top: 35%; height: 10%; border: 1px solid var(--blue); }
+    .shot-label { top: 40%; left: 72%; width: 26%; transform: translateY(-50%); }
+    .spawn-range { left: 10%; right: 10%; top: 65%; border-top: 2px dashed var(--ball); }
+    .ball { left: 62%; top: 65%; width: 13px; height: 13px; border-radius: 50%; background: var(--ball); transform: translate(-50%, -50%); }
+    .spawn-label { top: 68%; left: 54%; }
+    .robot { left: 50%; top: 90%; width: 15px; height: 15px; border-radius: 3px; background: var(--blue); transform: translate(-50%, -50%); }
+    .robot-label { bottom: 8%; left: 54%; }
+    .axis-label { top: 4%; left: 54%; color: var(--blue); }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); }
+    th, td { text-align: left; vertical-align: top; padding: .7rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+    thead th { background: var(--wash); }
+    tbody th { width: 20%; }
+    .comparison { overflow-x: auto; }
+    .comparison table { min-width: 640px; }
+    .comparison tbody th { width: 13%; }
+    code, pre { font-family: "Cascadia Mono", Consolas, monospace; }
+    code { overflow-wrap: anywhere; }
+    pre, .note { background: var(--wash); padding: .85rem 1rem; margin: .75rem 0; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .note { border-left: 3px solid var(--blue); }
+    @media (max-width: 520px) { th, td { padding: .45rem; } }
+    @media print { main { max-width: none; padding: 0; } figure, tr, pre { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="label">MotrixLab · 强化学习案例分析</p>
+    <h1>Microduck 足球任务</h1>
+    <p class="lead">三个独立的 FastSAC 任务依次考察走近球、带球到目标后降速，以及带球射门后站稳。场景共享 14 自由度的 Microduck、平地与直径 5 cm 的球。</p>
+    <nav aria-label="目录">
+      <a href="#tasks">任务介绍</a><a href="#elements">要素分解</a><a href="#code">关键代码</a><a href="#reuse">总结</a>
+    </nav>
+  </header>
+  <section id="tasks">
+    <h2>任务介绍</h2>
+    <p>每回合独立采样球的横坐标 x，范围为 [−1, 1] m。机器人以默认站姿开始，球初始静止。躯干碰地判失败。</p>
+    <table>
+      <thead><tr><th scope="col">任务</th><th scope="col">起点与成功条件</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">走近球</th><td>鸭子位于 (0, −0.5)，球位于 (x, 0)。机身与球的水平距离不超过 18 cm 且保持直立即成功。</td></tr>
+        <tr><th scope="row">带球到目标</th><td>球位于 (x, −0.5)，鸭子在同一横坐标、球后方 14 cm。球停在共享射门区内，且球与鸭子连续低速 0.5 秒后成功。</td></tr>
+        <tr><th scope="row">综合射门</th><td>鸭子位于 (0, −1)，球位于 (x, −0.5)。可多次触球推进。球在射门区内经脚部触球后离脚，通过 (0, 0.5) 处内宽 1 m、内高 0.4 m 的球门，再由鸭子连续站稳 1 秒。</td></tr>
+      </tbody>
+    </table>
+    <p>带球到目标和综合射门共用同一个矩形区域，横向 x ∈ [−0.5, 0.5] m，纵向 y ∈ [−0.1, 0.1] m。</p>
+    <h3>综合射门俯视图</h3>
+    <figure>
+      <div class="pitch" role="img" aria-label="俯视示意图。鸭子从 (0, −1) 出发。球在 y 等于 −0.5 的虚线上随机生成。鸭子把球带入 y 等于 0 附近的蓝色射门区，再沿正 Y 踢向中心在 (0, 0.5) 的球门。">
+        <span class="shot-cone"></span><span class="centerline"></span>
+        <span class="goal-line"></span><span class="goal-label">门线 · y = 0.5</span>
+        <span class="axis-label">+Y</span>
+        <span class="shot-zone"></span><span class="shot-label">射门区 · y ∈ [−0.1, 0.1]</span>
+        <span class="spawn-range"></span><span class="ball"></span>
+        <span class="spawn-label">随机球位 (x, −0.5)</span>
+        <span class="robot"></span><span class="robot-label">鸭子起点 (0, −1)</span>
+      </div>
+      <figcaption>横纵轴等比例，+Y 朝上。橙色虚线长 2 m，表示球的刷新范围。射门区沿行进方向深 0.2 m、横向宽 1 m，与门线同宽。方块和圆点为位置标记。</figcaption>
+    </figure>
+  </section>
+  <section id="elements">
+    <h2>分解强化学习要素</h2>
+    <div class="comparison" role="region" aria-label="三个任务的八项强化学习要素对照" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">要素</th><th scope="col">任务 1 · 走近球</th><th scope="col">任务 2 · 带球停稳</th><th scope="col">任务 3 · 综合射门</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">智能体</th><td>14 自由度 Microduck，学习走向球。</td><td>同一机器人，学习控球和减速。</td><td>同一机器人，学习带球、射门和恢复站稳。</td></tr>
+        <tr><th scope="row">环境</th><td>平地和直径 5 cm 的自由球。</td><td>平地、自由球和矩形目标区。目标区为 x ∈ [−0.5, 0.5]、y ∈ [−0.1, 0.1] m。</td><td>平地、自由球和同一矩形射门区。球门中心为 (0, 0.5)，内宽 1 m、内高 0.4 m。</td></tr>
+        <tr><th scope="row">观测</th><td>57 维。包含机身姿态线索与速度、球的相对位置和速度、关节状态及动作历史。</td><td>62 维。在基础观测上加入目标中心的相对位置、完成标志和低速保持进度。</td><td>64 维。在基础观测上加入射门区中心的相对位置、完成标志、有效触球、进球状态和站稳进度。</td></tr>
+        <tr><th scope="row">动作</th><td>14 维关节位置目标，以 50 Hz 更新。</td><td>同样的 14 维关节位置动作，用来推进球并刹停。</td><td>同样的 14 维关节位置动作，用来带球、出脚和恢复站姿。</td></tr>
+        <tr><th scope="row">奖励</th><td>朝球接近时得分，保持直立有奖励，关节动作突变扣分。</td><td>球在脚边并向目标推进时得分。进入目标区后，球和鸭子速度越大，扣分越多。停稳成功有额外奖励。</td><td>接近并带球时奖励推进。有效触球后鼓励球沿 +Y 运动，惩罚侧偏。进球后鼓励鸭子降速，站稳成功有额外奖励。</td></tr>
+        <tr><th scope="row">初始状态</th><td>鸭子在 (0, −0.5)，球在 (x, 0)。</td><td>鸭子在 (x, −0.64)，球在 (x, −0.5)，相隔 14 cm。</td><td>鸭子在 (0, −1)，球在 (x, −0.5)。</td></tr>
+        <tr><th scope="row">终止与截断</th><td>进入距球 18 cm 的范围且保持直立即成功。躯干碰地失败，10 秒截断。</td><td>球在区内，球和鸭子连续低速 0.5 秒且鸭子保持直立即成功。躯干碰地失败，10 秒截断。</td><td>球从区内经脚部触球后离脚，整体过门线并通过门框，鸭子再连续站稳 1 秒才成功。躯干碰地失败，15 秒截断。</td></tr>
+        <tr><th scope="row">域随机化</th><td>每回合采样球位 x ∈ [−1, 1] m，鸭子起点固定。</td><td>每回合采样 x ∈ [−1, 1] m，鸭子与球共用同一个 x。</td><td>每回合采样球位 x ∈ [−1, 1] m，鸭子起点、射门区和球门固定。</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>三项任务均从默认站姿和零速度重置。带球停稳要求球速 ≤ 0.10 m/s。带球和射门的鸭子低速条件均为线速度 ≤ 0.12 m/s、角速度 ≤ 0.75 rad/s，并检查机身姿态。</p>
+  </section>
+  <section id="code">
+    <h2>关键代码</h2>
+    <h3>从场景配置追踪一个回合</h3>
+    <p><a href="scene.py">scene.py</a> 组装仿真场景，<a href="reset.py">reset.py</a> 采样球位并重置机器人和球。策略根据 <a href="terms.py">terms.py</a> 组织的观测输出关节动作，仿真推进后，Manager 计算奖励、检测失败并更新任务状态。</p>
+    <ul>
+      <li><a href="../microduck_approach_ball/task.py">走近球</a>直接使用机器人与球的水平距离判定成功。</li>
+      <li><a href="../microduck_kick_ball/task.py">带球到目标</a>逐步累计球与鸭子都满足低速条件的时间，中途超限会清零。</li>
+      <li><a href="../microduck_dribble_shoot/task.py">综合射门</a>记录射门区内新发生的脚部接触、离脚后的过门线事件，以及进球后的连续站稳时间。</li>
+    </ul>
+    <h3>预览、训练与回放</h3>
+    <pre><code>mxlab train task=microduck-approach-ball/motrix.fastsac
+mxlab train task=microduck-kick-ball/motrix.fastsac
+mxlab train task=microduck-dribble-shoot/motrix.fastsac</code></pre>
+    <p>可用 <code>mxlab view env=任务名</code> 预览，用 <code>mxlab play env=任务名 policy=权重路径 num_envs=1</code> 回放。<code>microduck-kick-ball</code> 现为带球到目标任务，原一次触球策略需重新训练。</p>
+    <p class="note">三个任务均完成了短训练和关键判定检查，策略收敛尚未验证。</p>
+  </section>
+  <section id="reuse">
+    <h2>总结</h2>
+    <ol>
+      <li><strong>共用场景与控制接口。</strong> 同一套关节动作和球体查询支持多种训练目标，各任务只补充自己的反馈和判定。</li>
+      <li><strong>拆开推进、出球和稳定。</strong> 单独观察鸭子能否到球边、能否控球推进、能否从区内出球，再检查它进球后能否站住。</li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>
